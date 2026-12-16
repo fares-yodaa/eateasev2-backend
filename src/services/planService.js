@@ -1,0 +1,181 @@
+import { query, transaction, logActivity } from '../db.js';
+import { generatePlan, recalculate, swapOptions, PlanError, SLOTS_BY_MEALS } from './planner.js';
+import { notFound } from '../utils/httpError.js';
+
+// ---------- loading catalogue data in the shape the planner expects ----------
+export async function loadCatalogue(supermarketId) {
+  const [ings, recs, ris, prods] = await Promise.all([
+    query('SELECT id, name, category, base_unit, allergens, animal, substitute_id FROM ingredients'),
+    query('SELECT id, title, meal_type, cuisine, prep_minutes, servings FROM recipes WHERE is_published = TRUE'),
+    query('SELECT recipe_id, ingredient_id, quantity FROM recipe_ingredients'),
+    query(
+      'SELECT p.id, p.ingredient_id, p.name, p.category, p.pack_label, p.pack_qty, p.price_jod, p.stock FROM products p ' +
+        "JOIN supermarkets s ON s.id = p.supermarket_id WHERE p.supermarket_id = $1 AND p.is_active AND s.status = 'active'",
+      [supermarketId]
+    ),
+  ]);
+  const byRecipe = new Map();
+  for (const ri of ris.rows) {
+    if (!byRecipe.has(ri.recipe_id)) byRecipe.set(ri.recipe_id, []);
+    byRecipe.get(ri.recipe_id).push({ ingredientId: ri.ingredient_id, quantity: ri.quantity });
+  }
+  return {
+    ingredients: ings.rows.map((i) => ({ id: i.id, name: i.name, category: i.category, baseUnit: i.base_unit, allergens: i.allergens, animal: i.animal, substituteId: i.substitute_id })),
+    recipes: recs.rows
+      .map((r) => ({ id: r.id, title: r.title, mealType: r.meal_type, cuisine: r.cuisine, prepMinutes: r.prep_minutes, servings: r.servings, ingredients: byRecipe.get(r.id) || [] }))
+      .filter((r) => r.ingredients.length > 0),
+    products: prods.rows.map((p) => ({ id: p.id, ingredientId: p.ingredient_id, name: p.name, category: p.category, packLabel: p.pack_label, packQty: p.pack_qty, price: p.price_jod, stock: p.stock })),
+  };
+}
+
+async function activeStore(id) {
+  const { rows } = await query("SELECT id, name, branch FROM supermarkets WHERE id = $1 AND status = 'active'", [id]);
+  if (!rows[0]) throw new PlanError('INVALID_INPUT', 'Please choose an active supermarket');
+  return rows[0];
+}
+
+async function saveMealsAndItems(client, planId, meals, items, keepChecked = new Set()) {
+  await client.query('DELETE FROM plan_meals WHERE plan_id = $1', [planId]);
+  await client.query('DELETE FROM shopping_list_items WHERE plan_id = $1', [planId]);
+  for (const m of meals) {
+    await client.query(
+      'INSERT INTO plan_meals (plan_id, day_index, slot, recipe_id, servings, cost_jod, is_leftover) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [planId, m.day, m.slot, m.recipeId, m.servings, m.cost, m.isLeftover]
+    );
+  }
+  for (const it of items) {
+    await client.query(
+      'INSERT INTO shopping_list_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, quantity_needed, unit, packs, unit_price, line_cost, checked) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+      [planId, it.ingredientId, it.productId, it.productName, it.category, it.packLabel, it.quantityNeeded, it.unit, it.packs, it.unitPrice, it.lineCost, keepChecked.has(it.productId)]
+    );
+  }
+}
+
+// ---------- create ----------
+export async function createPlan(userId, input) {
+  const store = await activeStore(input.supermarketId);
+  const cat = await loadCatalogue(store.id);
+  const prefs = { allergies: input.allergies, diet: input.diet, disliked: input.disliked, maxPrepMinutes: input.maxPrepMinutes, cuisines: input.cuisines };
+  const result = generatePlan({
+    ...cat,
+    prefs,
+    budget: input.budget,
+    days: input.periodDays,
+    mealsPerDay: input.mealsPerDay,
+    householdSize: input.householdSize,
+    leftovers: input.leftovers,
+    seed: input.seed,
+  });
+  if (result.status === 'over_budget' && !input.allowOverBudget) {
+    throw new PlanError('BUDGET_TOO_LOW', 'Even the cheapest plan we can build costs JD ' + result.total.toFixed(2) + ' at ' + store.name + '. Raise the budget to at least JD ' + result.minimumBudget + ', reduce days or meals per day, or try another supermarket.', {
+      minimumBudget: result.minimumBudget,
+      cheapestTotal: result.total,
+    });
+  }
+  const name = input.name || 'Week of ' + new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const planId = await transaction(async (client) => {
+    const { rows } = await client.query(
+      'INSERT INTO meal_plans (user_id, supermarket_id, name, budget_jod, period_days, household_size, meals_per_day, preferences, substitutions, total_cost) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
+      [userId, store.id, name, input.budget, input.periodDays, input.householdSize, input.mealsPerDay, { ...prefs, leftovers: input.leftovers, swaps: result.swaps, substitutionsApplied: result.substitutions }, JSON.stringify(result.subsMap), result.total]
+    );
+    await saveMealsAndItems(client, rows[0].id, result.meals, result.shoppingList);
+    await logActivity(userId, 'plan.created', 'Generated "' + name + '" at ' + store.name + ' (JD ' + result.total.toFixed(2) + ' of ' + input.budget + ')', client);
+    return rows[0].id;
+  });
+  return getPlan(userId, planId);
+}
+
+// ---------- read ----------
+export async function getPlan(userId, planId, { isAdmin = false } = {}) {
+  const { rows } = await query(
+    'SELECT p.*, s.name AS supermarket_name, s.branch AS supermarket_branch FROM meal_plans p LEFT JOIN supermarkets s ON s.id = p.supermarket_id WHERE p.id = $1' + (isAdmin ? '' : ' AND p.user_id = $2'),
+    isAdmin ? [planId] : [planId, userId]
+  );
+  const plan = rows[0];
+  if (!plan) throw notFound('Plan');
+  const [meals, items] = await Promise.all([
+    query(
+      'SELECT m.id, m.day_index, m.slot, m.recipe_id, m.servings, m.cost_jod, m.is_leftover, r.title, r.cuisine, r.prep_minutes, r.image_url, r.meal_type FROM plan_meals m JOIN recipes r ON r.id = m.recipe_id WHERE m.plan_id = $1 ORDER BY m.day_index, CASE m.slot WHEN \'breakfast\' THEN 0 WHEN \'lunch\' THEN 1 ELSE 2 END',
+      [planId]
+    ),
+    query('SELECT * FROM shopping_list_items WHERE plan_id = $1 ORDER BY category, product_name', [planId]),
+  ]);
+  return {
+    id: plan.id,
+    name: plan.name,
+    status: plan.status,
+    supermarket: { id: plan.supermarket_id, name: plan.supermarket_name, branch: plan.supermarket_branch },
+    budget: plan.budget_jod,
+    total: plan.total_cost,
+    remaining: Math.round((plan.budget_jod - plan.total_cost) * 1000) / 1000,
+    periodDays: plan.period_days,
+    householdSize: plan.household_size,
+    mealsPerDay: plan.meals_per_day,
+    preferences: plan.preferences,
+    createdAt: plan.created_at,
+    updatedAt: plan.updated_at,
+    meals: meals.rows.map((m) => ({ id: m.id, day: m.day_index, slot: m.slot, recipeId: m.recipe_id, title: m.title, cuisine: m.cuisine, prepMinutes: m.prep_minutes, imageUrl: m.image_url, servings: m.servings, cost: m.cost_jod, isLeftover: m.is_leftover })),
+    shoppingList: items.rows.map((i) => ({ id: i.id, ingredientId: i.ingredient_id, productId: i.product_id, productName: i.product_name, category: i.category, packLabel: i.pack_label, quantityNeeded: i.quantity_needed, unit: i.unit, packs: i.packs, unitPrice: i.unit_price, lineCost: i.line_cost, checked: i.checked })),
+  };
+}
+
+async function planContext(userId, planId) {
+  const plan = await getPlan(userId, planId);
+  const { rows } = await query('SELECT substitutions FROM meal_plans WHERE id = $1', [planId]);
+  if (!plan.supermarket.id) throw new PlanError('UNAVAILABLE', 'The supermarket of this plan no longer exists; generate a new plan');
+  const cat = await loadCatalogue(plan.supermarket.id);
+  const meals = plan.meals.map((m) => ({ id: m.id, day: m.day, slot: m.slot, recipeId: m.recipeId, servings: m.servings, isLeftover: m.isLeftover }));
+  return { plan, cat, meals, subsMap: rows[0].substitutions || [] };
+}
+
+// ---------- swap ----------
+export async function getSwapOptions(userId, planId, mealId) {
+  const { plan, cat, meals, subsMap } = await planContext(userId, planId);
+  const index = meals.findIndex((m) => m.id === mealId);
+  if (index < 0) throw notFound('Meal');
+  const options = swapOptions({ meals, index, ...cat, prefs: plan.preferences, householdSize: plan.householdSize, subsMap });
+  return options.map((o) => ({ ...o, withinBudget: o.newTotal <= plan.budget, savesVsCurrent: -o.delta }));
+}
+
+export async function swapMeal(userId, planId, mealId, recipeId) {
+  const { plan, cat, meals, subsMap } = await planContext(userId, planId);
+  const index = meals.findIndex((m) => m.id === mealId);
+  if (index < 0) throw notFound('Meal');
+  if (meals[index].isLeftover) throw new PlanError('INVALID_INPUT', 'Leftover meals follow the previous dinner; swap that dinner instead');
+  const recipe = cat.recipes.find((r) => r.id === recipeId);
+  if (!recipe) throw notFound('Recipe');
+  const slotPool = meals[index].slot === 'breakfast' ? 'breakfast' : 'main';
+  if (recipe.mealType !== slotPool) throw new PlanError('INVALID_INPUT', recipe.title + ' is not a ' + slotPool + ' recipe');
+  meals[index].recipeId = recipeId;
+  const res = recalculate({ meals, ...cat, prefs: plan.preferences, householdSize: plan.householdSize, subsMap });
+  const checked = new Set(plan.shoppingList.filter((i) => i.checked).map((i) => i.productId));
+  await transaction(async (client) => {
+    await client.query('UPDATE meal_plans SET total_cost = $1, substitutions = $2, updated_at = NOW() WHERE id = $3', [res.total, JSON.stringify(res.subsMap), planId]);
+    await saveMealsAndItems(client, planId, res.meals, res.shoppingList, checked);
+  });
+  return getPlan(userId, planId);
+}
+
+// ---------- regenerate with same settings ----------
+export async function regeneratePlan(userId, planId) {
+  const plan = await getPlan(userId, planId);
+  const p = plan.preferences;
+  const fresh = await createPlan(userId, {
+    supermarketId: plan.supermarket.id,
+    budget: plan.budget,
+    periodDays: plan.periodDays,
+    mealsPerDay: plan.mealsPerDay,
+    householdSize: plan.householdSize,
+    allergies: p.allergies || [],
+    diet: p.diet || 'none',
+    disliked: p.disliked || [],
+    maxPrepMinutes: p.maxPrepMinutes,
+    cuisines: p.cuisines || [],
+    leftovers: !!p.leftovers,
+    name: plan.name + ' (new)',
+    allowOverBudget: false,
+  });
+  return fresh;
+}
+
+export const slotsFor = (mealsPerDay) => SLOTS_BY_MEALS[mealsPerDay];
