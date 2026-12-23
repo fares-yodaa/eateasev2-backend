@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "description": "EatEase V2 REST API (Express + PostgreSQL)",
-  "main": "src/index.js",
+  "main": "src/app.js",
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "node --watch src/index.js",
+    "start": "node src/app.js",
+    "dev": "node --watch src/app.js",
     "db:init": "node scripts/db-init.js",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -1,6 +1,6 @@
 {
   "functions": {
-    "src/index.js": {
+    "src/app.js": {
       "maxDuration": 60
     }
   }

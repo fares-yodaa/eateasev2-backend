@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import { config } from './config.js';
-import { query } from './db.js';
+import { pool, query } from './db.js';
 import authRoutes from './routes/auth.js';
 import preferenceRoutes from './routes/preferences.js';
 import planRoutes from './routes/plans.js';
@@ -43,3 +43,18 @@ export function createApp() {
   app.use(errorHandler);
   return app;
 }
+
+const app = createApp();
+
+const onVercel = process.env.VERCEL === '1';
+
+if (!onVercel && config.env !== 'test') {
+  const server = app.listen(config.port, () =>
+    console.log('EatEase API listening on http://localhost:' + config.port),
+  );
+  const shutdown = () => server.close(() => pool.end().then(() => process.exit(0)));
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+export default app;
