@@ -4,7 +4,12 @@ import { config } from './config.js';
 // NUMERIC columns come back as strings by default; parse them as JS numbers (prices are small).
 pg.types.setTypeParser(1700, (v) => (v === null ? null : parseFloat(v)));
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+const isLocal = /@localhost|@127\.0\.0\.1/.test(config.databaseUrl);
+export const pool = new pg.Pool({
+  connectionString: config.databaseUrl,
+  max: process.env.VERCEL === '1' ? 1 : 10,
+  ssl: isLocal ? undefined : { rejectUnauthorized: false },
+});
 
 export const query = (text, params) => pool.query(text, params);
 
