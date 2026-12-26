@@ -218,7 +218,7 @@ suite('EatEase API', () => {
     const { options } = (await request(app).get('/api/plans/' + plan.id + '/compare').set(auth('shopper'))).body;
     const empty = options.at(-1);
     expect(empty).toMatchObject({ supermarketId: 2, available: false, total: null });
-    expect(empty.reason).toBeTruthy();
+    expect(empty.reason).toMatch(/^Not enough in stock: /);
     const moved = await request(app).put('/api/plans/' + plan.id + '/supermarket').set(auth('shopper')).send({ supermarketId: 2 });
     expect(moved.status).toBe(422);
     expect((await request(app).get('/api/plans/' + plan.id).set(auth('shopper'))).body.plan.supermarket.id).toBe(1);

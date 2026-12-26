@@ -432,6 +432,15 @@ export function recalculate({ meals, recipes, ingredients, products, prefs, hous
   return { meals: final, shoppingList: list.items, total: list.total, fromKitchen: list.fromKitchen, kitchenSaves: kitchenSaving(final, ctx, list.total), subsMap: [...ctx.subs.entries()] };
 }
 
+// Names every ingredient a store cannot supply for these meals (empty when it can, or when a recipe is gone).
+export function missingIngredients({ meals, recipes, ingredients, products, prefs, subsMap = [], kitchen = [] }) {
+  const ctx = createContext({ recipes, ingredients, products, prefs, kitchen });
+  ctx.subs = new Map(subsMap);
+  if (meals.some((m) => !ctx.recipesById.has(m.recipeId))) return [];
+  for (const m of meals) isRecipeEligible(ctx.recipesById.get(m.recipeId), ctx); // fills in the substitutes this store needs
+  return buildShoppingList(meals, ctx).shortages;
+}
+
 // Alternatives for one meal slot, cheapest first, with the new plan total for each.
 // `currentTotal` is the saved total, because today's products may no longer be able to price the old plan.
 export function swapOptions({ meals, index, currentTotal, recipes, ingredients, products, prefs, householdSize, subsMap = [], kitchen = [], limit = 6 }) {

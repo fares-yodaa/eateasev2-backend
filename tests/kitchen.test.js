@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generatePlan, recalculate, swapOptions } from '../src/services/planner.js';
+import { generatePlan, recalculate, swapOptions, missingIngredients } from '../src/services/planner.js';
 import { ingredients, recipes, products } from './fixtures.js';
 
 const base = { recipes, ingredients, products, prefs: {}, budget: 60, days: 3, mealsPerDay: 1, householdSize: 4, seed: 42 };
@@ -63,5 +63,19 @@ describe('planning with food from the kitchen', () => {
     const args = { meals: lentilSoup, index: 0, currentTotal: 2, recipes, ingredients, products, prefs: {}, householdSize: 4 };
     const total = (kitchen) => swapOptions({ ...args, kitchen }).find((o) => o.recipeId === 204).newTotal; // tomato rice
     expect(total([{ ingredientId: 3, quantity: 500 }])).toBeCloseTo(total([]) - 1.05);
+  });
+});
+
+describe('what a store is missing', () => {
+  const args = { meals: lentilSoup, recipes, ingredients, prefs: {} };
+  it('names every ingredient it cannot supply, unless it is at home', () => {
+    const few = products.filter((p) => ![4, 8].includes(p.ingredientId));
+    expect(missingIngredients({ ...args, products })).toEqual([]);
+    expect(missingIngredients({ ...args, products: few })).toEqual(['Red lentils', 'Tomatoes']);
+    expect(missingIngredients({ ...args, products: few, kitchen: [{ ingredientId: 8, quantity: 200 }] })).toEqual(['Red lentils']);
+  });
+  it('does not name an ingredient the store has a substitute for', () => {
+    const meals = [{ ...lentilSoup[0], recipeId: 201 }]; // basmati can be replaced by Egyptian rice
+    expect(missingIngredients({ ...args, meals, products: products.filter((p) => p.ingredientId !== 2) })).toEqual([]);
   });
 });
