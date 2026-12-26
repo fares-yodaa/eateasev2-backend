@@ -3,15 +3,24 @@ import { generatePlan, recalculate, swapOptions, PlanError, SLOTS_BY_MEALS } fro
 import { notFound } from '../utils/httpError.js';
 
 // ---------- loading catalogue data in the shape the planner expects ----------
-export async function loadCatalogue(supermarketId) {
+// With a planId, the catalogue also keeps what that saved plan already uses: its recipes even if they are
+// unpublished now, and its products (at least the planned packs) even if they have since sold out.
+export async function loadCatalogue(supermarketId, planId = null) {
   const [ings, recs, ris, prods] = await Promise.all([
     query('SELECT id, name, category, base_unit, allergens, animal, substitute_id FROM ingredients'),
-    query('SELECT id, title, meal_type, cuisine, prep_minutes, servings FROM recipes WHERE is_published = TRUE'),
+    query(
+      'SELECT id, title, meal_type, cuisine, prep_minutes, servings, is_published FROM recipes ' +
+        'WHERE is_published OR id IN (SELECT recipe_id FROM plan_meals WHERE plan_id = $1)',
+      [planId]
+    ),
     query('SELECT recipe_id, ingredient_id, quantity FROM recipe_ingredients'),
     query(
-      'SELECT p.id, p.ingredient_id, p.name, p.category, p.pack_label, p.pack_qty, p.price_jod, p.stock FROM products p ' +
-        "JOIN supermarkets s ON s.id = p.supermarket_id WHERE p.supermarket_id = $1 AND p.is_active AND s.status = 'active'",
-      [supermarketId]
+      'SELECT p.id, p.ingredient_id, p.name, p.category, p.pack_label, p.pack_qty, p.price_jod, ' +
+        'GREATEST(CASE WHEN p.is_active THEN p.stock ELSE 0 END, COALESCE(planned.packs, 0))::int AS stock FROM products p ' +
+        'JOIN supermarkets s ON s.id = p.supermarket_id ' +
+        'LEFT JOIN (SELECT product_id, SUM(packs) AS packs FROM shopping_list_items WHERE plan_id = $2 GROUP BY product_id) planned ON planned.product_id = p.id ' +
+        "WHERE p.supermarket_id = $1 AND s.status = 'active' AND (p.is_active OR planned.packs > 0)",
+      [supermarketId, planId]
     ),
   ]);
   const byRecipe = new Map();
@@ -22,7 +31,7 @@ export async function loadCatalogue(supermarketId) {
   return {
     ingredients: ings.rows.map((i) => ({ id: i.id, name: i.name, category: i.category, baseUnit: i.base_unit, allergens: i.allergens, animal: i.animal, substituteId: i.substitute_id })),
     recipes: recs.rows
-      .map((r) => ({ id: r.id, title: r.title, mealType: r.meal_type, cuisine: r.cuisine, prepMinutes: r.prep_minutes, servings: r.servings, ingredients: byRecipe.get(r.id) || [] }))
+      .map((r) => ({ id: r.id, title: r.title, mealType: r.meal_type, cuisine: r.cuisine, prepMinutes: r.prep_minutes, servings: r.servings, isPublished: r.is_published, ingredients: byRecipe.get(r.id) || [] }))
       .filter((r) => r.ingredients.length > 0),
     products: prods.rows.map((p) => ({ id: p.id, ingredientId: p.ingredient_id, name: p.name, category: p.category, packLabel: p.pack_label, packQty: p.pack_qty, price: p.price_jod, stock: p.stock })),
   };
@@ -123,7 +132,9 @@ async function planContext(userId, planId) {
   const plan = await getPlan(userId, planId);
   const { rows } = await query('SELECT substitutions FROM meal_plans WHERE id = $1', [planId]);
   if (!plan.supermarket.id) throw new PlanError('UNAVAILABLE', 'The supermarket of this plan no longer exists; generate a new plan');
-  const cat = await loadCatalogue(plan.supermarket.id);
+  const store = await query('SELECT status FROM supermarkets WHERE id = $1', [plan.supermarket.id]);
+  if (store.rows[0]?.status !== 'active') throw new PlanError('UNAVAILABLE', plan.supermarket.name + ' is not available on EatEase right now, so meals cannot be swapped');
+  const cat = await loadCatalogue(plan.supermarket.id, planId);
   const meals = plan.meals.map((m) => ({ id: m.id, day: m.day, slot: m.slot, recipeId: m.recipeId, servings: m.servings, isLeftover: m.isLeftover }));
   return { plan, cat, meals, subsMap: rows[0].substitutions || [] };
 }
@@ -133,7 +144,7 @@ export async function getSwapOptions(userId, planId, mealId) {
   const { plan, cat, meals, subsMap } = await planContext(userId, planId);
   const index = meals.findIndex((m) => m.id === mealId);
   if (index < 0) throw notFound('Meal');
-  const options = swapOptions({ meals, index, ...cat, prefs: plan.preferences, householdSize: plan.householdSize, subsMap });
+  const options = swapOptions({ meals, index, currentTotal: plan.total, ...cat, prefs: plan.preferences, householdSize: plan.householdSize, subsMap });
   return options.map((o) => ({ ...o, withinBudget: o.newTotal <= plan.budget, savesVsCurrent: -o.delta }));
 }
 
@@ -142,7 +153,7 @@ export async function swapMeal(userId, planId, mealId, recipeId) {
   const index = meals.findIndex((m) => m.id === mealId);
   if (index < 0) throw notFound('Meal');
   if (meals[index].isLeftover) throw new PlanError('INVALID_INPUT', 'Leftover meals follow the previous dinner; swap that dinner instead');
-  const recipe = cat.recipes.find((r) => r.id === recipeId);
+  const recipe = cat.recipes.find((r) => r.id === recipeId && r.isPublished);
   if (!recipe) throw notFound('Recipe');
   const slotPool = meals[index].slot === 'breakfast' ? 'breakfast' : 'main';
   if (recipe.mealType !== slotPool) throw new PlanError('INVALID_INPUT', recipe.title + ' is not a ' + slotPool + ' recipe');

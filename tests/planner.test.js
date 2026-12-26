@@ -130,7 +130,7 @@ describe('meal swap', () => {
   it('lists cheaper alternatives first and recalculates the list after a swap', () => {
     const plan = generatePlan({ ...base, mealsPerDay: 1, leftovers: false });
     const index = 0;
-    const opts = swapOptions({ meals: plan.meals, index, recipes, ingredients, products, prefs: {}, householdSize: 4, subsMap: plan.subsMap });
+    const opts = swapOptions({ meals: plan.meals, index, currentTotal: plan.total, recipes, ingredients, products, prefs: {}, householdSize: 4, subsMap: plan.subsMap });
     expect(opts.length).toBeGreaterThan(0);
     for (let i = 1; i < opts.length; i++) expect(opts[i].newTotal).toBeGreaterThanOrEqual(opts[i - 1].newTotal);
     expect(opts.every((o) => o.recipeId !== plan.meals[0].recipeId)).toBe(true);
@@ -138,5 +138,59 @@ describe('meal swap', () => {
     const meals = plan.meals.map((m, i) => (i === index ? { ...m, recipeId: opts[0].recipeId } : m));
     const res = recalculate({ meals, recipes, ingredients, products, prefs: {}, householdSize: 4, subsMap: plan.subsMap });
     expect(res.total).toBeCloseTo(opts[0].newTotal);
+  });
+});
+
+describe('stock limits', () => {
+  const oneRecipe = (id) => recipes.filter((r) => r.id === id);
+  const withStock = (id, stock) => products.map((p) => (p.id === id ? { ...p, stock } : p));
+
+  it('never asks for more packs than the store has', () => {
+    const limited = withStock(8, 2); // 2 kg of tomatoes for the whole week
+    const plan = generatePlan({ ...base, products: limited, budget: 200 });
+    for (const item of plan.shoppingList) expect(item.packs).toBeLessThanOrEqual(limited.find((p) => p.id === item.productId).stock);
+  });
+
+  it('tops up with the next cheapest product when the cheapest runs out', () => {
+    const ctx = createContext({ recipes, ingredients, products: withStock(2, 1) });
+    const meals = [0, 1, 2].map((day) => ({ day, slot: 'dinner', recipeId: 201, servings: 4 })); // 1.5 kg basmati
+    const { items, shortages } = buildShoppingList(meals, ctx);
+    expect(items.filter((i) => i.ingredientId === 2).map((i) => [i.productId, i.packs])).toEqual([[13, 1], [2, 1]]); // sorted by name
+    expect(shortages).toEqual([]);
+  });
+
+  it('reports NOT_ENOUGH_STOCK when the plan cannot be supplied', () => {
+    const run = () => generatePlan({ ...base, recipes: oneRecipe(202), products: withStock(4, 1), mealsPerDay: 1, budget: 200 });
+    expect(run).toThrowError(expect.objectContaining({ code: 'NOT_ENOUGH_STOCK' }));
+  });
+});
+
+describe('minimum budget', () => {
+  it('accepts the minimum it quoted, whatever the seed', () => {
+    for (const mealsPerDay of [1, 2, 3]) {
+      const { minimumBudget } = generatePlan({ ...base, mealsPerDay, budget: 1 });
+      for (let seed = 1; seed <= 20; seed++) expect(generatePlan({ ...base, mealsPerDay, budget: minimumBudget, seed }).status).toBe('ok');
+    }
+  });
+
+  it('quotes the same minimum for every seed', () => {
+    const quotes = [1, 2, 3, 4, 5].map((seed) => generatePlan({ ...base, budget: 1, seed }).minimumBudget);
+    expect(new Set(quotes).size).toBe(1);
+  });
+});
+
+describe('swapping when the catalogue has changed', () => {
+  const plan = generatePlan({ ...base, mealsPerDay: 1, budget: 60, recipes: recipes.filter((r) => [201, 202].includes(r.id)) });
+  const swap = (overrides) => swapOptions({ meals: plan.meals, currentTotal: plan.total, recipes, ingredients, products, prefs: {}, householdSize: 4, subsMap: plan.subsMap, ...overrides });
+
+  it('explains which other meal blocks the swap instead of crashing', () => {
+    const noChicken = products.filter((p) => p.ingredientId !== 1);
+    const index = plan.meals.findIndex((m) => m.recipeId === 202);
+    expect(() => swap({ index, products: noChicken })).toThrowError(expect.objectContaining({ code: 'UNAVAILABLE', message: expect.stringContaining('Chicken & rice') }));
+  });
+
+  it('does not offer unpublished recipes', () => {
+    const drafts = recipes.map((r) => ({ ...r, isPublished: r.id !== 204 }));
+    expect(swap({ index: 0, recipes: drafts }).some((o) => o.recipeId === 204)).toBe(false);
   });
 });

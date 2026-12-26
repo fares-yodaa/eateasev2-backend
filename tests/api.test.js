@@ -117,6 +117,36 @@ suite('EatEase API', () => {
     expect((await request(app).delete('/api/my-store/products/' + id).set(auth('store'))).status).toBe(204);
   });
 
+  it('still offers swaps after a product sells out or a recipe is unpublished, and explains a suspended store', async () => {
+    const stores = await request(app).get('/api/supermarkets');
+    const store = stores.body.supermarkets.find((s) => s.name === 'Carrefour');
+    const body = { supermarketId: store.id, budget: 60, periodDays: 5, mealsPerDay: 2, householdSize: 4, diet: 'none', leftovers: false, savePreferences: false, seed: 3 };
+    const { plan } = (await request(app).post('/api/plans').set(auth('shopper')).send(body)).body;
+    const url = '/api/plans/' + plan.id + '/meals/' + plan.meals[0].id;
+    const recipeUrl = '/api/recipes/' + plan.meals[1].recipeId;
+    const alternatives = () => request(app).get(url + '/alternatives').set(auth('shopper'));
+    const setStock = (stock) => request(app).patch('/api/my-store/products/' + plan.shoppingList[0].productId).set(auth('store')).send({ stock });
+
+    expect((await setStock(0)).status).toBe(200);
+    expect((await request(app).patch(recipeUrl).set(auth('admin')).send({ isPublished: false })).status).toBe(200);
+    const offered = await alternatives();
+    expect(offered.status).toBe(200);
+    expect(offered.body.options.length).toBeGreaterThan(0);
+    expect(offered.body.options.some((o) => o.recipeId === plan.meals[1].recipeId)).toBe(false);
+    const choice = offered.body.options[0];
+    const swapped = await request(app).put(url).set(auth('shopper')).send({ recipeId: choice.recipeId });
+    expect(swapped.status).toBe(200);
+    expect(swapped.body.plan.total).toBeCloseTo(choice.newTotal);
+
+    await setStock(50);
+    await request(app).patch(recipeUrl).set(auth('admin')).send({ isPublished: true });
+    await request(app).patch('/api/admin/supermarkets/' + store.id).set(auth('admin')).send({ status: 'suspended' });
+    const suspended = await alternatives();
+    await request(app).patch('/api/admin/supermarkets/' + store.id).set(auth('admin')).send({ status: 'active' });
+    expect(suspended.status).toBe(422);
+    expect(suspended.body.code).toBe('UNAVAILABLE');
+  });
+
   it('returns 404 JSON for unknown routes', async () => {
     const res = await request(app).get('/api/nope');
     expect(res.status).toBe(404);
