@@ -1,5 +1,5 @@
 import { query, transaction, logActivity } from '../db.js';
-import { generatePlan, recalculate, swapOptions, PlanError, SLOTS_BY_MEALS } from './planner.js';
+import { generatePlan, recalculate, swapOptions, missingIngredients, PlanError, SLOTS_BY_MEALS } from './planner.js';
 import { badRequest, conflict, notFound } from '../utils/httpError.js';
 
 // ---------- loading catalogue data in the shape the planner expects ----------
@@ -161,8 +161,9 @@ async function priceAtStore(storeId, { plan, meals, subsMap, kitchen }) {
   try {
     return { result: recalculate({ meals, ...cat, prefs: plan.preferences, householdSize: plan.householdSize, subsMap, kitchen }) };
   } catch (err) {
-    if (err instanceof PlanError) return { reason: err.message };
-    throw err;
+    if (!(err instanceof PlanError)) throw err;
+    const missing = missingIngredients({ meals, ...cat, prefs: plan.preferences, subsMap, kitchen });
+    return { reason: missing.length ? 'Not enough in stock: ' + missing.join(', ') : err.message };
   }
 }
 
