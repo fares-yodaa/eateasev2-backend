@@ -160,6 +160,34 @@ suite('EatEase API', () => {
     expect((await request(app).post('/api/plans/' + plan.id + '/take-from-kitchen').set(auth('shopper'))).status).toBe(400);
   });
 
+  it('adds up planned spending per week, category and store for the signed-in shopper only', async () => {
+    const reg = await request(app).post('/api/auth/register').send({ fullName: 'Spending Test', email: 'spending@example.com', password: 'abc12345' });
+    const mine = { Authorization: 'Bearer ' + reg.body.token };
+    const get = async (weeks) => (await request(app).get('/api/spending?weeks=' + weeks).set(mine)).body;
+
+    const none = await get(4);
+    expect(none.weeks.map((w) => w.planned)).toEqual([0, 0, 0, 0]);
+    expect(none.summary).toMatchObject({ plans: 0, planned: 0, perPersonDay: 0 });
+
+    const body = { budget: 60, periodDays: 2, mealsPerDay: 2, householdSize: 2, diet: 'none', leftovers: false, savePreferences: false, seed: 4 };
+    const a = (await request(app).post('/api/plans').set(mine).send({ ...body, supermarketId: 1 })).body.plan;
+    const b = (await request(app).post('/api/plans').set(mine).send({ ...body, supermarketId: 2 })).body.plan;
+    await pool.query("UPDATE meal_plans SET created_at = NOW() - INTERVAL '14 days', status = 'archived' WHERE id = $1", [b.id]);
+
+    const res = await get(4);
+    const sum = (rows) => rows.reduce((t, r) => t + r.planned, 0);
+    expect(res.weeks.map((w) => w.plans)).toEqual([0, 1, 0, 1]);
+    expect(res.weeks[3].planned).toBeCloseTo(a.total, 1);
+    expect(res.summary).toMatchObject({ plans: 2, budget: 120, overBudget: 0 });
+    expect(res.summary.planned).toBeCloseTo(a.total + b.total, 1);
+    expect(res.summary.perPersonDay).toBeCloseTo((a.total + b.total) / 8, 1);
+    expect(sum(res.categories)).toBeCloseTo(res.summary.planned, 1);
+    expect(sum(res.stores)).toBeCloseTo(res.summary.planned, 1);
+    expect((await get(1)).summary.plans).toBe(1); // only this week
+    expect((await request(app).get('/api/spending?weeks=0').set(mine)).status).toBe(400);
+    expect((await request(app).get('/api/spending').set(auth('store'))).status).toBe(403);
+  });
+
   it('compares supermarkets with the same meals and moves the plan to another store', async () => {
     const body = { supermarketId: 1, budget: 60, periodDays: 3, mealsPerDay: 2, householdSize: 4, diet: 'none', leftovers: true, savePreferences: false, seed: 11 };
     const { plan } = (await request(app).post('/api/plans').set(auth('shopper')).send(body)).body;

@@ -76,6 +76,7 @@ Tables: `users`, `supermarkets`, `ingredients`, `products`, `recipes`, `recipe_i
   - 422 `BUDGET_TOO_LOW` with the minimum workable budget when nothing fits (asking again with that amount works), 422 `NOT_ENOUGH_STOCK` when the store cannot supply the plan
 - **Meal swap** with cheapest alternatives and the new plan total for each; a saved plan keeps the packs it already planned if they sell out later
 - **My kitchen**: food the shopper already has is used first, preferred when meals are picked and left off the shopping list; the plan shows what it used and how much that saved
+- **Spending dashboard**: planned cost against budget per week, by food category and by supermarket, from the shopper's saved plans
 - **Compare supermarkets**: the same meals priced at every active store, cheapest first, and a one-step move to another store
 - **Plan history** with filters, archive / restore, rename, regenerate, delete
 - Shopping list check-off, **PDF download**
@@ -117,6 +118,7 @@ Base URL: `/api`. Send `Authorization: Bearer <token>` for protected routes.
 | PUT | /plans/:id/supermarket | Move the plan to another store `{ supermarketId }` → 422 if it cannot supply the meals |
 | PATCH | /plans/:id/items/:itemId | Check / uncheck list item |
 | GET | /plans/:id/pdf | Shopping list PDF |
+| GET | /spending?weeks=8 | Planned cost and budget per week, by category and by store (1 to 26 weeks) |
 | GET / POST / DELETE | /favorites[/:recipeId] | Saved recipes |
 
 ### Catalogue
@@ -184,7 +186,7 @@ src/
   app.js              express app, middleware, routes; starts the HTTP server (exported for Vercel)
   config.js / db.js   env config, pg pool + transaction helper
   middleware/         auth (JWT + roles), zod validation, error handler
-  routes/             auth, preferences, plans, supermarkets, myStore, recipes, ingredients, external, favorites, kitchen, admin
+  routes/             auth, preferences, plans, supermarkets, myStore, recipes, ingredients, external, favorites, kitchen, spending, admin
   services/           planner (pure logic), planService (DB), mealdb (3rd-party API), ingredientMatcher (import), pdf
 db/                   schema-ddl.sql, schema.sql (DDL + seed), migrations/ (changes for existing databases)
 scripts/              build-schema, db-init, db-migrate, demo-plans
