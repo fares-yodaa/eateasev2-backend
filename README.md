@@ -75,7 +75,7 @@ Tables: `users`, `supermarkets`, `ingredients`, `products`, `recipes`, `recipe_i
 - Shopping list check-off, **PDF download**
 - Saved (favourite) recipes, recipe detail priced at a supermarket
 - Supermarket portal: own products CRUD, quick price/stock edits, stock filters, demand insights
-- Admin: analytics dashboard, users, supermarkets (approve / suspend / create / delete), recipe catalogue CRUD, ingredient CRUD, **import recipes from TheMealDB** as drafts
+- Admin: analytics dashboard, users, supermarkets (approve / suspend / create / delete), recipe catalogue CRUD, ingredient CRUD, **import recipes from TheMealDB** as drafts (whole-name ingredient matching; a draft with unmatched ingredients cannot be published until an admin has checked it)
 - Consistent JSON errors and status codes (400, 401, 403, 404, 409, 422, 502, 500)
 
 ## API endpoints

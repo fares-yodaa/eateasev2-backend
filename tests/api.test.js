@@ -1,6 +1,6 @@
 // API integration tests against a separate test database (TEST_DATABASE_URL).
 // They are skipped automatically when no test database is configured.
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -145,6 +145,25 @@ suite('EatEase API', () => {
     await request(app).patch('/api/admin/supermarkets/' + store.id).set(auth('admin')).send({ status: 'active' });
     expect(suspended.status).toBe(422);
     expect(suspended.body.code).toBe('UNAVAILABLE');
+  });
+
+  it('does not let an imported recipe lose an allergen', async () => {
+    const meal = { idMeal: '99901', strMeal: 'Import test dish', strCategory: 'Side', strInstructions: 'Mix everything.', strIngredient1: 'Peanut Butter', strMeasure1: '100g', strIngredient2: 'Rice', strMeasure2: '300g' };
+    const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ meals: [meal] })));
+    const res = await request(app).post('/api/recipes/import/99901').set(auth('admin'));
+    upstream.mockRestore();
+    expect(res.status).toBe(201);
+    expect(res.body.matched.map((m) => m.name)).toEqual(['Egyptian rice']);
+    expect(res.body.unmatched).toEqual(['Peanut Butter (100g)']);
+
+    const url = '/api/recipes/' + res.body.id;
+    const { recipe } = (await request(app).get(url).set(auth('admin'))).body;
+    expect(recipe.description).toContain('Peanut Butter');
+    expect((await request(app).patch(url).set(auth('admin')).send({ isPublished: true })).status).toBe(409);
+    const edited = { title: recipe.title, mealType: recipe.mealType, cuisine: recipe.cuisine, prepMinutes: recipe.prepMinutes, servings: recipe.servings, instructions: recipe.instructions, ingredients: recipe.ingredients.map(({ ingredientId, quantity }) => ({ ingredientId, quantity })), isPublished: true };
+    expect((await request(app).put(url).set(auth('admin')).send({ ...edited, description: recipe.description })).status).toBe(409);
+    expect((await request(app).put(url).set(auth('admin')).send({ ...edited, description: 'Checked by an admin' })).status).toBe(200);
+    expect((await request(app).delete(url).set(auth('admin'))).status).toBe(204);
   });
 
   it('returns 404 JSON for unknown routes', async () => {
