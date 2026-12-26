@@ -67,10 +67,10 @@ Tables: `users`, `supermarkets`, `ingredients`, `products`, `recipes`, `recipe_i
   - picks the cheapest in-stock product per ingredient (price per gram/ml/piece)
   - greedy meal selection aimed at the remaining budget per meal, with variety rules (no repeat on the same day, penalty for recent repeats, favourite cuisines preferred)
   - **leftovers mode**: dinner is cooked double and becomes the next day's lunch
-  - shopping list rounded up to whole packs and shared across meals
+  - shopping list rounded up to whole packs, shared across meals and limited to the packs the store has in stock
   - **smart substitution** when over budget: cheaper equivalent ingredients first (e.g. basmati → Egyptian rice), then cheaper meal swaps
-  - 422 `BUDGET_TOO_LOW` with the minimum workable budget when nothing fits
-- **Meal swap** with cheapest alternatives and the new plan total for each
+  - 422 `BUDGET_TOO_LOW` with the minimum workable budget when nothing fits (asking again with that amount works), 422 `NOT_ENOUGH_STOCK` when the store cannot supply the plan
+- **Meal swap** with cheapest alternatives and the new plan total for each; a saved plan keeps the packs it already planned if they sell out later
 - **Plan history** with filters, archive / restore, rename, regenerate, delete
 - Shopping list check-off, **PDF download**
 - Saved (favourite) recipes, recipe detail priced at a supermarket
@@ -96,7 +96,7 @@ Base URL: `/api`. Send `Authorization: Bearer <token>` for protected routes.
 | Method | Path | Description |
 | --- | --- | --- |
 | GET / PUT | /preferences | Saved household preferences |
-| POST | /plans | Generate + save a plan → 201, 422 `BUDGET_TOO_LOW` / `NO_RECIPES` |
+| POST | /plans | Generate + save a plan → 201, 422 `BUDGET_TOO_LOW` / `NO_RECIPES` / `NOT_ENOUGH_STOCK` |
 | GET | /plans?filter=all|under|over|month&status=all|active|archived | Plan history |
 | GET | /plans/:id | Plan with meals and shopping list (404 if not yours) |
 | PATCH | /plans/:id | Rename / archive |

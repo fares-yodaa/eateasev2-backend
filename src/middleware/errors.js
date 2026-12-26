@@ -3,7 +3,7 @@ import { PlanError } from '../services/planner.js';
 
 export const notFoundHandler = (req, res) => res.status(404).json({ error: 'Route ' + req.method + ' ' + req.originalUrl + ' not found' });
 
-const PLAN_STATUS = { INVALID_INPUT: 400, NOT_FOUND: 404, NO_RECIPES: 422, BUDGET_TOO_LOW: 422, UNAVAILABLE: 422 };
+const PLAN_STATUS = { INVALID_INPUT: 400, NOT_FOUND: 404, NO_RECIPES: 422, BUDGET_TOO_LOW: 422, NOT_ENOUGH_STOCK: 422, UNAVAILABLE: 422 };
 
 // eslint-disable-next-line no-unused-vars
 export function errorHandler(err, req, res, _next) {
