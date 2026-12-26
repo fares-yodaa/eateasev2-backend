@@ -5,6 +5,7 @@ import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { notFound, conflict, HttpError } from '../utils/httpError.js';
 import { lookupMeal } from '../services/mealdb.js';
+import { findIngredient, hasUnmatchedNote, UNMATCHED_NOTE } from '../services/ingredientMatcher.js';
 import { buildPriceIndex } from '../services/planner.js';
 import { loadCatalogue } from '../services/planService.js';
 
@@ -81,6 +82,10 @@ const recipeSchema = z.object({
   ingredients: z.array(z.object({ ingredientId: z.coerce.number().int().positive(), quantity: z.coerce.number().positive() })).min(1, 'Add at least one ingredient'),
 });
 
+function assertPublishable(description) {
+  if (hasUnmatchedNote(description)) throw conflict('Some original ingredients are not in this recipe, so its allergens may be wrong. Add or replace them, delete the "' + UNMATCHED_NOTE + '" note from the description, then publish.');
+}
+
 async function writeIngredients(c, recipeId, list) {
   const ids = new Set();
   for (const i of list) {
@@ -107,6 +112,7 @@ router.post('/', authorize('admin'), validate({ body: recipeSchema }), async (re
 
 router.put('/:id', authorize('admin'), validate({ params: idParams, body: recipeSchema }), async (req, res) => {
   const b = req.body;
+  if (b.isPublished) assertPublishable(b.description);
   await transaction(async (c) => {
     const { rowCount } = await c.query(
       'UPDATE recipes SET title=$1, meal_type=$2, cuisine=$3, prep_minutes=$4, servings=$5, description=$6, instructions=$7, image_url=$8, is_published=$9 WHERE id=$10',
@@ -119,6 +125,8 @@ router.put('/:id', authorize('admin'), validate({ params: idParams, body: recipe
 });
 
 router.patch('/:id', authorize('admin'), validate({ params: idParams, body: z.object({ isPublished: z.boolean() }) }), async (req, res) => {
+  const current = await query('SELECT description FROM recipes WHERE id = $1', [req.params.id]);
+  if (req.body.isPublished) assertPublishable(current.rows[0]?.description);
   const { rows } = await query('UPDATE recipes SET is_published = $1 WHERE id = $2 RETURNING id, is_published', [req.body.isPublished, req.params.id]);
   if (!rows[0]) throw notFound('Recipe');
   res.json({ recipe: rows[0] });
@@ -162,16 +170,17 @@ router.post('/import/:externalId', authorize('admin'), validate({ params: z.obje
   const matched = [];
   const unmatched = [];
   for (const ing of meal.ingredients) {
-    const n = ing.name.toLowerCase();
-    const hit = all.find((a) => { const an = a.name.toLowerCase(); return an === n || an.includes(n) || n.includes(an.replace(/s$/, '')); });
+    const hit = findIngredient(ing.name, all);
     if (hit && !matched.some((m) => m.ingredientId === hit.id)) matched.push({ ingredientId: hit.id, name: hit.name, quantity: parseMeasure(ing.measure, hit.base_unit) ?? DEFAULT_QTY[hit.base_unit], measure: ing.measure });
     else if (!hit) unmatched.push(ing.name + (ing.measure ? ' (' + ing.measure + ')' : ''));
   }
   if (!matched.length) throw new HttpError(422, 'None of this recipe\'s ingredients exist in the EatEase catalogue yet', { unmatched });
+  const intro = 'Imported from TheMealDB (' + (meal.category || 'recipe') + '). Check quantities before publishing.';
+  const description = unmatched.length ? (UNMATCHED_NOTE + ' ' + unmatched.join(', ')).slice(0, 380) + '. ' + intro : intro;
   const id = await transaction(async (c) => {
     const { rows } = await c.query(
       "INSERT INTO recipes (title, meal_type, cuisine, prep_minutes, servings, description, instructions, image_url, source, external_id, is_published, created_by) VALUES ($1,'main',$2,45,4,$3,$4,$5,'themealdb',$6,FALSE,$7) RETURNING id",
-      [meal.title, meal.area || 'International', 'Imported from TheMealDB (' + (meal.category || 'recipe') + '). Check quantities before publishing.', meal.instructions.slice(0, 30), meal.imageUrl, meal.externalId, req.user.id]
+      [meal.title, meal.area || 'International', description, meal.instructions.slice(0, 30), meal.imageUrl, meal.externalId, req.user.id]
     );
     await writeIngredients(c, rows[0].id, matched);
     await logActivity(req.user.id, 'recipe.imported', 'Imported ' + meal.title + ' from TheMealDB', c);
