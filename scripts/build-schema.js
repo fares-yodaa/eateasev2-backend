@@ -192,6 +192,11 @@ out.push([
   "  ((SELECT id FROM users WHERE email = 'rana@example.com'), 3, 30, 7, 2, 'vegetarian', '{}'::text[], '{}'::text[], 60, '{}'::text[], FALSE, (SELECT id FROM supermarkets WHERE name = 'Safeway'))",
 ].join(',\n') + ';\n');
 
+// what Lina already has at home (My kitchen)
+const kitchen = [['rice_egyptian', 1500], ['lentils_red', 400], ['sunflower_oil', 900], ['onion', 500], ['garlic', 100]];
+out.push('INSERT INTO kitchen_items (user_id, ingredient_id, quantity) VALUES');
+out.push(kitchen.map(([k, qty]) => "  ((SELECT id FROM users WHERE email = 'lina@example.com'), (SELECT id FROM ingredients WHERE name = " + q(I[k][0]) + '), ' + qty + ')').join(',\n') + ';\n');
+
 out.push("INSERT INTO activity_log (actor_id, action, details, created_at) VALUES");
 out.push([
   "  ((SELECT id FROM users WHERE email = 'owner@alsalam.jo'), 'store.registered', 'Al-Salam Market (Irbid) registered and is waiting for approval', NOW() - INTERVAL '2 days')",

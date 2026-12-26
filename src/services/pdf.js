@@ -41,6 +41,13 @@ export function streamPlanPdf(plan, res) {
     doc.text(it.packs + ' x ' + it.productName, 64, y, { width: 360 });
     doc.text(jd(it.lineCost), 440, y, { width: 100, align: 'right' });
   }
+  if (plan.kitchen.used.length) {
+    doc.moveDown(1);
+    doc.x = MARGIN;
+    ensureSpace(doc, HEADING_HEIGHT + ROW_HEIGHT);
+    doc.font('Helvetica-Bold').fontSize(13).fillColor('#111').text('Already in your kitchen');
+    doc.font('Helvetica').fontSize(11).text(plan.kitchen.used.map((k) => k.name + ' ' + k.quantity + ' ' + k.unit).join(', '));
+  }
   doc.moveDown(1);
   doc.x = MARGIN;
   doc.font('Helvetica-Bold').fontSize(13).fillColor('#111').text('Meals');

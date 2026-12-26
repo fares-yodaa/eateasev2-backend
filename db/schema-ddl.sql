@@ -1,7 +1,7 @@
 -- EatEase V2 database schema (PostgreSQL 14+)
 -- Run: psql "$DATABASE_URL" -f db/schema.sql   (drops and recreates everything)
 
-DROP TABLE IF EXISTS activity_log, favorites, shopping_list_items, plan_meals, meal_plans,
+DROP TABLE IF EXISTS activity_log, favorites, kitchen_items, shopping_list_items, plan_meals, meal_plans,
   shopper_preferences, recipe_ingredients, recipes, products, ingredients, supermarkets, users CASCADE;
 DROP TYPE IF EXISTS user_role, store_status, meal_type, animal_type CASCADE;
 
@@ -115,6 +115,10 @@ CREATE TABLE meal_plans (
   preferences    JSONB NOT NULL DEFAULT '{}',
   substitutions  JSONB NOT NULL DEFAULT '[]',
   total_cost     NUMERIC(8,3) NOT NULL DEFAULT 0,
+  kitchen        JSONB NOT NULL DEFAULT '[]', -- food at home when the plan was made
+  kitchen_used   JSONB NOT NULL DEFAULT '[]', -- the part of it these meals use
+  kitchen_saving NUMERIC(8,3) NOT NULL DEFAULT 0,
+  kitchen_taken_at TIMESTAMPTZ,               -- set once the used food is taken out of the kitchen
   status         VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -153,6 +157,14 @@ CREATE TABLE favorites (
   recipe_id  INT NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (user_id, recipe_id)
+);
+
+CREATE TABLE kitchen_items (
+  user_id       INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ingredient_id INT NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+  quantity      NUMERIC(10,2) NOT NULL CHECK (quantity > 0),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, ingredient_id)
 );
 
 CREATE TABLE activity_log (
