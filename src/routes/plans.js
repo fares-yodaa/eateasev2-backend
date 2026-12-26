@@ -4,7 +4,7 @@ import { query } from '../db.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { prefsSchema } from './preferences.js';
-import { createPlan, getPlan, getSwapOptions, swapMeal, regeneratePlan } from '../services/planService.js';
+import { createPlan, getPlan, getSwapOptions, swapMeal, regeneratePlan, compareStores, movePlan } from '../services/planService.js';
 import { streamPlanPdf } from '../services/pdf.js';
 import { notFound } from '../utils/httpError.js';
 
@@ -88,6 +88,14 @@ router.delete('/:id', validate({ params: idParams }), async (req, res) => {
 router.post('/:id/regenerate', validate({ params: idParams }), async (req, res) => {
   const plan = await regeneratePlan(req.user.id, req.params.id);
   res.status(201).json({ plan });
+});
+
+router.get('/:id/compare', validate({ params: idParams }), async (req, res) => {
+  res.json(await compareStores(req.user.id, req.params.id));
+});
+
+router.put('/:id/supermarket', validate({ params: idParams, body: z.object({ supermarketId: z.coerce.number().int().positive() }) }), async (req, res) => {
+  res.json({ plan: await movePlan(req.user.id, req.params.id, req.body.supermarketId) });
 });
 
 router.get('/:id/meals/:mealId/alternatives', validate({ params: mealParams }), async (req, res) => {
