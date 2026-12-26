@@ -168,6 +168,14 @@ export async function swapMeal(userId, planId, mealId, recipeId) {
 }
 
 // ---------- regenerate with same settings ----------
+const MAX_PLAN_NAME = 100;
+const COPY_SUFFIX = ' (new)';
+// "Week 1" -> "Week 1 (new)", and stays "Week 1 (new)" however often the plan is regenerated.
+export function copyName(name) {
+  const original = name.endsWith(COPY_SUFFIX) ? name.slice(0, -COPY_SUFFIX.length) : name;
+  return original.slice(0, MAX_PLAN_NAME - COPY_SUFFIX.length) + COPY_SUFFIX;
+}
+
 export async function regeneratePlan(userId, planId) {
   const plan = await getPlan(userId, planId);
   const p = plan.preferences;
@@ -183,7 +191,7 @@ export async function regeneratePlan(userId, planId) {
     maxPrepMinutes: p.maxPrepMinutes,
     cuisines: p.cuisines || [],
     leftovers: !!p.leftovers,
-    name: plan.name + ' (new)',
+    name: copyName(plan.name),
     allowOverBudget: false,
   });
   return fresh;

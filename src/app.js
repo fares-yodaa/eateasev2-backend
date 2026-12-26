@@ -18,6 +18,7 @@ import { notFoundHandler, errorHandler } from './middleware/errors.js';
 
 export function createApp() {
   const app = express();
+  if (process.env.VERCEL === '1') app.set('trust proxy', 1); // so rate limits count each visitor, not Vercel's proxy
   app.use(helmet());
   app.use(cors({ origin: config.corsOrigin, exposedHeaders: ['Location', 'Content-Disposition'] }));
   app.use(express.json({ limit: '100kb' }));

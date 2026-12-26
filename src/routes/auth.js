@@ -69,8 +69,8 @@ router.put('/me', authenticate, validate({ body: profileSchema }), async (req, r
 router.put('/password', authenticate, validate({ body: z.object({ currentPassword: z.string().min(1), newPassword: password }) }), async (req, res) => {
   const { rows } = await query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
   if (!(await bcrypt.compare(req.body.currentPassword, rows[0].password_hash))) throw badRequest('Current password is incorrect');
-  await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [await bcrypt.hash(req.body.newPassword, 10), req.user.id]);
-  res.json({ message: 'Password updated' });
+  const updated = await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2 RETURNING *', [await bcrypt.hash(req.body.newPassword, 10), req.user.id]);
+  res.json({ message: 'Password updated', token: signToken(updated.rows[0]) }); // other sessions are signed out
 });
 
 router.delete('/me', authenticate, async (req, res) => {
