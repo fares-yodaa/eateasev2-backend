@@ -147,6 +147,31 @@ suite('EatEase API', () => {
     expect(suspended.body.code).toBe('UNAVAILABLE');
   });
 
+  it('signs out other sessions when the password changes', async () => {
+    const { token: old } = (await request(app).post('/api/auth/register').send({ fullName: 'Token Test', email: 'token.test@example.com', password: 'abc12345' })).body;
+    const me = (token) => request(app).get('/api/auth/me').set({ Authorization: 'Bearer ' + token });
+    expect((await me(old)).status).toBe(200);
+    const changed = await request(app).put('/api/auth/password').set({ Authorization: 'Bearer ' + old }).send({ currentPassword: 'abc12345', newPassword: 'abc123456' });
+    expect(changed.status).toBe(200);
+    expect((await me(old)).status).toBe(401);
+    expect((await me(changed.body.token)).status).toBe(200);
+  });
+
+  it('answers bad values with 4xx, not 500', async () => {
+    const product = { name: 'Huge pack', category: 'Pantry', packLabel: 'x', packQty: 1e12, price: 1, stock: 1 };
+    expect((await request(app).post('/api/my-store/products').set(auth('store')).send(product)).status).toBe(400);
+    expect((await request(app).get('/api/recipes/99999999999').set(auth('shopper'))).status).toBe(400);
+    expect((await request(app).put('/api/auth/me').set(auth('shopper')).send({ fullName: 'Li\u0000na', city: 'Amman' })).status).toBe(400);
+    expect((await request(app).post('/api/auth/login').send({ email: 'a@b.co', password: 'x'.repeat(200000) })).status).toBe(413);
+  });
+
+  it('keeps the plan name short when a plan is regenerated many times', async () => {
+    const { copyName } = await import('../src/services/planService.js');
+    expect(copyName('Week 1')).toBe('Week 1 (new)');
+    expect(copyName('Week 1 (new)')).toBe('Week 1 (new)');
+    expect(copyName('x'.repeat(100))).toHaveLength(100);
+  });
+
   it('does not let an imported recipe lose an allergen', async () => {
     const meal = { idMeal: '99901', strMeal: 'Import test dish', strCategory: 'Side', strInstructions: 'Mix everything.', strIngredient1: 'Peanut Butter', strMeasure1: '100g', strIngredient2: 'Rice', strMeasure2: '300g' };
     const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ meals: [meal] })));

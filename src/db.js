@@ -8,7 +8,7 @@ const isLocal = /@localhost|@127\.0\.0\.1/.test(config.databaseUrl);
 export const pool = new pg.Pool({
   connectionString: config.databaseUrl,
   max: process.env.VERCEL === '1' ? 1 : 10,
-  ssl: isLocal ? undefined : { rejectUnauthorized: false },
+  ssl: isLocal ? undefined : { rejectUnauthorized: true },
 });
 
 export const query = (text, params) => pool.query(text, params);
