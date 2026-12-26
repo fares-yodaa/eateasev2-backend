@@ -5,6 +5,7 @@
 //   recipe:     { id, title, mealType: 'breakfast'|'main', cuisine, prepMinutes, servings, ingredients: [{ ingredientId, quantity }] }
 //   product:    { id, ingredientId, name, category, packLabel, packQty, price, stock }
 //   prefs:      { allergies, diet, disliked, maxPrepMinutes, cuisines }
+//   kitchen:    [{ ingredientId, quantity }] food the shopper already has, used before anything is bought
 
 export class PlanError extends Error {
   constructor(code, message, extra = {}) {
@@ -84,7 +85,23 @@ export function cheaperSubstitute(ingId, ctx) {
 
 const effective = (ingId, subs) => (subs && subs.has(ingId) ? subs.get(ingId) : ingId);
 
-// A recipe is eligible if every (possibly substituted) ingredient is allowed and sold in stock.
+// Quantity of each (substituted) ingredient a recipe needs for N servings.
+function recipeNeeds(recipe, servings, subs) {
+  const needs = new Map();
+  for (const { ingredientId, quantity } of recipe.ingredients) {
+    const id = effective(ingredientId, subs);
+    needs.set(id, (needs.get(id) || 0) + (quantity * servings) / recipe.servings);
+  }
+  return needs;
+}
+
+// Lowers what is left in the kitchen by what a meal needs.
+function takeFromKitchen(kitchen, needs) {
+  for (const [id, qty] of needs) if (kitchen.has(id)) kitchen.set(id, Math.max(0, kitchen.get(id) - qty));
+}
+
+// A recipe is eligible if every (possibly substituted) ingredient is allowed and can be bought in stock.
+// An ingredient this store does not sell is still fine when the shopper has some at home.
 export function isRecipeEligible(recipe, ctx, subs = ctx.subs) {
   if (ctx.prefs.maxPrepMinutes && recipe.prepMinutes > ctx.prefs.maxPrepMinutes) return false;
   return recipe.ingredients.every(({ ingredientId }) => {
@@ -93,9 +110,8 @@ export function isRecipeEligible(recipe, ctx, subs = ctx.subs) {
     if (!ingredientAllowed(ing, ctx.prefs) || !ctx.priceIndex.has(id)) {
       // allergy/diet/stock problem: try the ingredient's substitute instead
       const alt = ing && ing.substituteId;
-      if (!alt) return false;
       const altIng = ctx.ingredientsById.get(alt);
-      if (!ingredientAllowed(altIng, ctx.prefs) || !ctx.priceIndex.has(alt)) return false;
+      if (!alt || !ingredientAllowed(altIng, ctx.prefs) || !ctx.priceIndex.has(alt)) return ingredientAllowed(ing, ctx.prefs) && ctx.kitchen.has(id);
       if (subs) subs.set(ingredientId, alt);
       id = alt;
     }
@@ -104,13 +120,15 @@ export function isRecipeEligible(recipe, ctx, subs = ctx.subs) {
 }
 
 // Proportional cost of cooking a recipe for N servings (what the meal "uses").
-export function recipeCost(recipe, servings, ctx, subs = ctx.subs) {
-  const scale = servings / recipe.servings;
+// Whatever is still in `kitchen` (ingredient id -> quantity) is free.
+export function recipeCost(recipe, servings, ctx, subs = ctx.subs, kitchen = new Map()) {
   let total = 0;
-  for (const { ingredientId, quantity } of recipe.ingredients) {
-    const p = ctx.priceIndex.get(effective(ingredientId, subs));
+  for (const [id, needed] of recipeNeeds(recipe, servings, subs)) {
+    const toBuy = needed - (kitchen.get(id) || 0);
+    if (toBuy <= EPSILON) continue;
+    const p = ctx.priceIndex.get(id);
     if (!p) return Infinity;
-    total += p.unitPrice * quantity * scale;
+    total += p.unitPrice * toBuy;
   }
   return round3(total);
 }
@@ -120,12 +138,7 @@ function ingredientNeeds(meals, ctx, subs) {
   const need = new Map();
   for (const m of meals) {
     if (m.isLeftover) continue;
-    const r = ctx.recipesById.get(m.recipeId);
-    const scale = m.servings / r.servings;
-    for (const { ingredientId, quantity } of r.ingredients) {
-      const id = effective(ingredientId, subs);
-      need.set(id, (need.get(id) || 0) + quantity * scale);
-    }
+    for (const [id, qty] of recipeNeeds(ctx.recipesById.get(m.recipeId), m.servings, subs)) need.set(id, (need.get(id) || 0) + qty);
   }
   return need;
 }
@@ -145,13 +158,17 @@ export function allocatePacks(quantity, products = []) {
 }
 
 // Aggregates ingredient needs over all meals and rounds up to whole packs (what you actually pay).
+// Food from the kitchen is used first and listed in `fromKitchen`, so only the rest is bought.
 // `shortages` names the ingredients the store does not have enough of.
 export function buildShoppingList(meals, ctx, subs = ctx.subs) {
   const items = [];
   const shortages = [];
+  const fromKitchen = [];
   for (const [ingredientId, needed] of ingredientNeeds(meals, ctx, subs)) {
     const ing = ctx.ingredientsById.get(ingredientId);
-    const { lines, missing } = allocatePacks(needed, ctx.productIndex.get(ingredientId));
+    const owned = Math.min(needed, ctx.kitchen.get(ingredientId) || 0);
+    if (owned > EPSILON) fromKitchen.push({ ingredientId, name: ing.name, quantity: Math.round(owned * 100) / 100, unit: ing.baseUnit || 'g' });
+    const { lines, missing } = allocatePacks(needed - owned, ctx.productIndex.get(ingredientId));
     if (missing) shortages.push(ing.name);
     for (const { product, packs, quantity } of lines) {
       items.push({
@@ -170,13 +187,19 @@ export function buildShoppingList(meals, ctx, subs = ctx.subs) {
   }
   items.sort((a, b) => a.category.localeCompare(b.category) || a.productName.localeCompare(b.productName));
   const total = round3(items.reduce((s, i) => s + i.lineCost, 0));
-  return { items, total, shortages };
+  return { items, total, shortages, fromKitchen };
 }
 
-export function createContext({ recipes, ingredients, products, prefs = {} }) {
+// How much less the shopping list costs because of the food already at home (in whole packs).
+function kitchenSaving(meals, ctx, total) {
+  if (!ctx.kitchen.size) return 0;
+  return round3(Math.max(0, buildShoppingList(meals, { ...ctx, kitchen: new Map() }).total - total));
+}
+
+export function createContext({ recipes, ingredients, products, prefs = {}, kitchen = [] }) {
   const ingredientsById = new Map(ingredients.map((i) => [i.id, i]));
   const recipesById = new Map(recipes.map((r) => [r.id, r]));
-  return { ingredientsById, recipesById, priceIndex: buildPriceIndex(products), productIndex: buildProductIndex(products), prefs, subs: new Map() };
+  return { ingredientsById, recipesById, priceIndex: buildPriceIndex(products), productIndex: buildProductIndex(products), kitchen: new Map(kitchen.map((k) => [k.ingredientId, k.quantity])), prefs, subs: new Map() };
 }
 
 function buildSlots(days, mealsPerDay, leftovers) {
@@ -196,7 +219,16 @@ function finalizeMeals(meals, householdSize, ctx) {
     m.recipeId = prevDinner.recipeId;
     prevDinner.servings = householdSize * 2; // cook double, eat half tomorrow at lunch
   }
-  for (const m of meals) m.cost = m.isLeftover ? 0 : recipeCost(ctx.recipesById.get(m.recipeId), m.servings, ctx);
+  const kitchen = new Map(ctx.kitchen); // used up meal by meal, in plan order
+  for (const m of meals) {
+    if (m.isLeftover) {
+      m.cost = 0;
+      continue;
+    }
+    const recipe = ctx.recipesById.get(m.recipeId);
+    m.cost = recipeCost(recipe, m.servings, ctx, ctx.subs, kitchen);
+    takeFromKitchen(kitchen, recipeNeeds(recipe, m.servings, ctx.subs));
+  }
   return meals;
 }
 
@@ -221,12 +253,9 @@ function addSubstitution(subs, from, to) {
 function pickMeals(slots, pools, householdSize, ctx, scoreRecipe) {
   const meals = slots.map((s) => ({ ...s, recipeId: null }));
   const used = new Map(); // ingredient -> quantity already planned
-  const needsOf = (r, servings) => r.ingredients.map(({ ingredientId, quantity }) => [effective(ingredientId, ctx.subs), (quantity * servings) / r.servings]);
-  const inStock = (r, servings) => {
-    const extra = new Map();
-    for (const [id, qty] of needsOf(r, servings)) extra.set(id, (extra.get(id) || 0) + qty);
-    return [...extra].every(([id, qty]) => !allocatePacks((used.get(id) || 0) + qty, ctx.productIndex.get(id)).missing);
-  };
+  const kitchen = new Map(ctx.kitchen); // what is still at home after the meals picked so far
+  const inStock = (r, servings) =>
+    [...recipeNeeds(r, servings, ctx.subs)].every(([id, qty]) => !allocatePacks((used.get(id) || 0) + qty - (ctx.kitchen.get(id) || 0), ctx.productIndex.get(id)).missing);
 
   for (const m of meals) {
     if (m.isLeftover) continue;
@@ -235,17 +264,23 @@ function pickMeals(slots, pools, householdSize, ctx, scoreRecipe) {
     let best = null;
     for (const r of pools[poolFor(m.slot)]) {
       if (!inStock(r, servings)) continue;
-      const cost = recipeCost(r, servings, ctx);
-      const score = scoreRecipe({ recipe: r, meal: m, meals, cost });
+      const cost = recipeCost(r, servings, ctx, ctx.subs, kitchen);
+      const fullCost = kitchen.size ? recipeCost(r, servings, ctx) : cost;
+      const score = scoreRecipe({ recipe: r, meal: m, meals, cost, fullCost });
       if (!best || score < best.score) best = { r, score, cost };
     }
     if (!best) throw new PlanError('NOT_ENOUGH_STOCK', 'This supermarket does not have enough stock for the whole plan. Try fewer days, fewer meals a day or another supermarket.');
     m.recipeId = best.r.id;
-    for (const [id, qty] of needsOf(best.r, servings)) used.set(id, (used.get(id) || 0) + qty);
+    const needs = recipeNeeds(best.r, servings, ctx.subs);
+    for (const [id, qty] of needs) used.set(id, (used.get(id) || 0) + qty);
+    takeFromKitchen(kitchen, needs);
     scoreRecipe.onPick?.(best);
   }
   return meals;
 }
+
+// How strongly a recipe that is mostly made from food at home is preferred.
+const KITCHEN_BONUS = 1.2;
 
 // Scores recipes by closeness to the remaining budget per slot, with variety rules and a little randomness.
 function budgetScorer({ budget, slotCount, cuisines, rng }) {
@@ -254,7 +289,7 @@ function budgetScorer({ budget, slotCount, cuisines, rng }) {
   let spent = 0;
   let remainingSlots = slotCount;
 
-  const score = ({ recipe, meal, meals, cost }) => {
+  const score = ({ recipe, meal, meals, cost, fullCost }) => {
     const target = (budget * 0.97 - spent) / remainingSlots;
     const planned = meals.filter((x) => x.recipeId === recipe.id);
     let points = Math.abs(cost - target) / Math.max(target, 0.5);
@@ -263,6 +298,7 @@ function budgetScorer({ budget, slotCount, cuisines, rng }) {
     if (planned.some((x) => x.day >= meal.day - 2)) points += 3;
     points += (uses.get(recipe.id) || 0) * 1.5;
     if (favourites.includes((recipe.cuisine || '').toLowerCase())) points -= 0.4;
+    if (fullCost > cost) points -= KITCHEN_BONUS * (Number.isFinite(fullCost) ? 1 - cost / fullCost : 1);
     return points + rng() * 0.5;
   };
   score.onPick = ({ r, cost }) => {
@@ -328,12 +364,12 @@ function reduceCost(meals, target, pools, householdSize, ctx) {
  * 2) If that is still over, the cheapest plan. It does not depend on the budget or the seed, so the
  *    minimum budget quoted from it is accepted when the shopper asks again with that amount.
  */
-export function generatePlan({ recipes, ingredients, products, prefs = {}, budget, days = 7, mealsPerDay = 2, householdSize = 2, leftovers = false, seed }) {
+export function generatePlan({ recipes, ingredients, products, prefs = {}, budget, days = 7, mealsPerDay = 2, householdSize = 2, leftovers = false, kitchen = [], seed }) {
   if (!(budget > 0)) throw new PlanError('INVALID_INPUT', 'budget must be greater than 0');
   if (!(days >= 1 && days <= 14)) throw new PlanError('INVALID_INPUT', 'days must be between 1 and 14');
   if (!(householdSize >= 1 && householdSize <= 12)) throw new PlanError('INVALID_INPUT', 'householdSize must be between 1 and 12');
 
-  const ctx = createContext({ recipes, ingredients, products, prefs });
+  const ctx = createContext({ recipes, ingredients, products, prefs, kitchen });
   const slots = buildSlots(days, mealsPerDay, leftovers);
 
   const pools = { breakfast: [], main: [] };
@@ -366,6 +402,8 @@ export function generatePlan({ recipes, ingredients, products, prefs = {}, budge
     minimumBudget: list.total > budget ? Math.ceil(list.total) : null,
     meals: meals.map(({ day, slot, recipeId, servings, cost, isLeftover }) => ({ day, slot, recipeId, servings, cost, isLeftover })),
     shoppingList: list.items,
+    fromKitchen: list.fromKitchen,
+    kitchenSaves: kitchenSaving(meals, finalCtx, list.total),
     substitutions: plan.substitutions,
     swaps: plan.swaps,
     subsMap: [...plan.subs.entries()],
@@ -383,20 +421,20 @@ function planProblem(meals, ctx) {
 }
 
 // Recalculates a saved plan after a meal swap (keeps the plan's substitutions).
-export function recalculate({ meals, recipes, ingredients, products, prefs, householdSize, subsMap = [] }) {
-  const ctx = createContext({ recipes, ingredients, products, prefs });
+export function recalculate({ meals, recipes, ingredients, products, prefs, householdSize, subsMap = [], kitchen = [] }) {
+  const ctx = createContext({ recipes, ingredients, products, prefs, kitchen });
   ctx.subs = new Map(subsMap);
   const problem = planProblem(meals, ctx);
   if (problem) throw new PlanError('UNAVAILABLE', problem);
   const final = finalizeMeals(meals.map((m) => ({ ...m })), householdSize, ctx);
   const list = buildShoppingList(final, ctx);
   if (list.shortages.length) throw new PlanError('NOT_ENOUGH_STOCK', 'Not enough stock for this plan: ' + list.shortages.join(', '));
-  return { meals: final, shoppingList: list.items, total: list.total, subsMap: [...ctx.subs.entries()] };
+  return { meals: final, shoppingList: list.items, total: list.total, fromKitchen: list.fromKitchen, kitchenSaves: kitchenSaving(final, ctx, list.total), subsMap: [...ctx.subs.entries()] };
 }
 
 // Alternatives for one meal slot, cheapest first, with the new plan total for each.
 // `currentTotal` is the saved total, because today's products may no longer be able to price the old plan.
-export function swapOptions({ meals, index, currentTotal, recipes, ingredients, products, prefs, householdSize, subsMap = [], limit = 6 }) {
+export function swapOptions({ meals, index, currentTotal, recipes, ingredients, products, prefs, householdSize, subsMap = [], kitchen = [], limit = 6 }) {
   const m = meals[index];
   if (!m) throw new PlanError('NOT_FOUND', 'Meal not found');
   if (m.isLeftover) throw new PlanError('INVALID_INPUT', 'Leftover meals follow the previous dinner; swap that dinner instead');
@@ -406,7 +444,7 @@ export function swapOptions({ meals, index, currentTotal, recipes, ingredients, 
   for (const r of recipes) {
     if (r.isPublished === false || r.id === m.recipeId || sameDay.includes(r.id) || r.mealType !== poolFor(m.slot)) continue;
     try {
-      const plan = recalculate({ meals: withRecipe(meals, index, r.id), recipes, ingredients, products, prefs, householdSize, subsMap });
+      const plan = recalculate({ meals: withRecipe(meals, index, r.id), recipes, ingredients, products, prefs, householdSize, subsMap, kitchen });
       out.push({ recipeId: r.id, title: r.title, cuisine: r.cuisine, prepMinutes: r.prepMinutes, mealCost: plan.meals[index].cost, newTotal: plan.total, delta: round3(plan.total - currentTotal) });
     } catch (err) {
       if (!(err instanceof PlanError)) throw err;
@@ -414,7 +452,7 @@ export function swapOptions({ meals, index, currentTotal, recipes, ingredients, 
     }
   }
   if (!out.length && problem) {
-    const ctx = createContext({ recipes, ingredients, products, prefs });
+    const ctx = createContext({ recipes, ingredients, products, prefs, kitchen });
     ctx.subs = new Map(subsMap);
     const blocker = planProblem(meals.filter((_, i) => i !== index && !meals[i].isLeftover), ctx);
     if (blocker) throw new PlanError('UNAVAILABLE', blocker + '. Swap that meal first or generate a new plan.');

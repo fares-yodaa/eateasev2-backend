@@ -13,6 +13,7 @@ import ingredientRoutes from './routes/ingredients.js';
 import recipeRoutes from './routes/recipes.js';
 import externalRoutes from './routes/external.js';
 import favoriteRoutes from './routes/favorites.js';
+import kitchenRoutes from './routes/kitchen.js';
 import adminRoutes from './routes/admin.js';
 import { notFoundHandler, errorHandler } from './middleware/errors.js';
 
@@ -38,6 +39,7 @@ export function createApp() {
   app.use('/api/recipes', recipeRoutes);
   app.use('/api/external', externalRoutes);
   app.use('/api/favorites', favoriteRoutes);
+  app.use('/api/kitchen', kitchenRoutes);
   app.use('/api/admin', adminRoutes);
 
   app.use(notFoundHandler);

@@ -1,7 +1,7 @@
 -- EatEase V2 database schema (PostgreSQL 14+)
 -- Run: psql "$DATABASE_URL" -f db/schema.sql   (drops and recreates everything)
 
-DROP TABLE IF EXISTS activity_log, favorites, shopping_list_items, plan_meals, meal_plans,
+DROP TABLE IF EXISTS activity_log, favorites, kitchen_items, shopping_list_items, plan_meals, meal_plans,
   shopper_preferences, recipe_ingredients, recipes, products, ingredients, supermarkets, users CASCADE;
 DROP TYPE IF EXISTS user_role, store_status, meal_type, animal_type CASCADE;
 
@@ -115,6 +115,10 @@ CREATE TABLE meal_plans (
   preferences    JSONB NOT NULL DEFAULT '{}',
   substitutions  JSONB NOT NULL DEFAULT '[]',
   total_cost     NUMERIC(8,3) NOT NULL DEFAULT 0,
+  kitchen        JSONB NOT NULL DEFAULT '[]', -- food at home when the plan was made
+  kitchen_used   JSONB NOT NULL DEFAULT '[]', -- the part of it these meals use
+  kitchen_saving NUMERIC(8,3) NOT NULL DEFAULT 0,
+  kitchen_taken_at TIMESTAMPTZ,               -- set once the used food is taken out of the kitchen
   status         VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -155,6 +159,14 @@ CREATE TABLE favorites (
   PRIMARY KEY (user_id, recipe_id)
 );
 
+CREATE TABLE kitchen_items (
+  user_id       INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ingredient_id INT NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+  quantity      NUMERIC(10,2) NOT NULL CHECK (quantity > 0),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, ingredient_id)
+);
+
 CREATE TABLE activity_log (
   id         SERIAL PRIMARY KEY,
   actor_id   INT REFERENCES users(id) ON DELETE SET NULL,
@@ -174,15 +186,15 @@ CREATE INDEX idx_activity_created    ON activity_log (created_at DESC);
 -- ===================== SEED DATA =====================
 
 INSERT INTO users (full_name, email, password_hash, role, phone, city, created_at) VALUES
-  ('EatEase Admin', 'admin@eatease.jo', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'admin', '+962 79 000 0001', 'Amman', NOW() - INTERVAL '60 days'),
-  ('Lina Haddad', 'lina@example.com', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'shopper', '+962 79 555 0142', 'Amman', NOW() - INTERVAL '57 days'),
-  ('Omar Khalil', 'omar@example.com', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'shopper', '+962 78 555 0199', 'Zarqa', NOW() - INTERVAL '54 days'),
-  ('Rana Saleh', 'rana@example.com', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'shopper', NULL, 'Irbid', NOW() - INTERVAL '51 days'),
-  ('Carrefour Manager', 'manager@carrefour.jo', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'supermarket', '+962 6 500 1000', 'Amman', NOW() - INTERVAL '48 days'),
-  ('Cozmo Manager', 'manager@cozmo.jo', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'supermarket', '+962 6 500 2000', 'Amman', NOW() - INTERVAL '45 days'),
-  ('Safeway Manager', 'manager@safeway.jo', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'supermarket', '+962 6 500 3000', 'Amman', NOW() - INTERVAL '42 days'),
-  ('Sameh Mall Manager', 'manager@samehmall.jo', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'supermarket', '+962 5 500 4000', 'Zarqa', NOW() - INTERVAL '39 days'),
-  ('Al-Salam Market Owner', 'owner@alsalam.jo', '$2b$10$.uIAk13ORL9uUcZ9h.Hhr.EIMBz9sQafKzmSK9pilaDrNEUUslDUy', 'supermarket', '+962 2 500 5000', 'Irbid', NOW() - INTERVAL '36 days');
+  ('EatEase Admin', 'admin@eatease.jo', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'admin', '+962 79 000 0001', 'Amman', NOW() - INTERVAL '60 days'),
+  ('Lina Haddad', 'lina@example.com', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'shopper', '+962 79 555 0142', 'Amman', NOW() - INTERVAL '57 days'),
+  ('Omar Khalil', 'omar@example.com', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'shopper', '+962 78 555 0199', 'Zarqa', NOW() - INTERVAL '54 days'),
+  ('Rana Saleh', 'rana@example.com', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'shopper', NULL, 'Irbid', NOW() - INTERVAL '51 days'),
+  ('Carrefour Manager', 'manager@carrefour.jo', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'supermarket', '+962 6 500 1000', 'Amman', NOW() - INTERVAL '48 days'),
+  ('Cozmo Manager', 'manager@cozmo.jo', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'supermarket', '+962 6 500 2000', 'Amman', NOW() - INTERVAL '45 days'),
+  ('Safeway Manager', 'manager@safeway.jo', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'supermarket', '+962 6 500 3000', 'Amman', NOW() - INTERVAL '42 days'),
+  ('Sameh Mall Manager', 'manager@samehmall.jo', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'supermarket', '+962 5 500 4000', 'Zarqa', NOW() - INTERVAL '39 days'),
+  ('Al-Salam Market Owner', 'owner@alsalam.jo', '$2b$10$rKiiVugPBrARjtgoc2SpuOUgojuN6oae99/q/l949KeVTDM8AqIN.', 'supermarket', '+962 2 500 5000', 'Irbid', NOW() - INTERVAL '36 days');
 
 INSERT INTO supermarkets (owner_id, name, branch, city, address, phone, status, created_at) VALUES
   ((SELECT id FROM users WHERE email = 'manager@carrefour.jo'), 'Carrefour', 'City Mall', 'Amman', 'King Abdullah II St, City Mall', '+962 6 510 0000', 'active', NOW() - INTERVAL '50 days'),
@@ -863,6 +875,13 @@ INSERT INTO shopper_preferences (user_id, household_size, budget_jod, period_day
   ((SELECT id FROM users WHERE email = 'lina@example.com'), 4, 35, 7, 2, 'none', ARRAY['nuts']::text[], '{}'::text[], 90, ARRAY['Jordanian','Levantine']::text[], TRUE, (SELECT id FROM supermarkets WHERE name = 'Carrefour')),
   ((SELECT id FROM users WHERE email = 'omar@example.com'), 2, 20, 7, 2, 'none', '{}'::text[], ARRAY['Mushrooms']::text[], 60, '{}'::text[], TRUE, (SELECT id FROM supermarkets WHERE name = 'Sameh Mall')),
   ((SELECT id FROM users WHERE email = 'rana@example.com'), 3, 30, 7, 2, 'vegetarian', '{}'::text[], '{}'::text[], 60, '{}'::text[], FALSE, (SELECT id FROM supermarkets WHERE name = 'Safeway'));
+
+INSERT INTO kitchen_items (user_id, ingredient_id, quantity) VALUES
+  ((SELECT id FROM users WHERE email = 'lina@example.com'), (SELECT id FROM ingredients WHERE name = 'Egyptian rice'), 1500),
+  ((SELECT id FROM users WHERE email = 'lina@example.com'), (SELECT id FROM ingredients WHERE name = 'Red lentils'), 400),
+  ((SELECT id FROM users WHERE email = 'lina@example.com'), (SELECT id FROM ingredients WHERE name = 'Sunflower oil'), 900),
+  ((SELECT id FROM users WHERE email = 'lina@example.com'), (SELECT id FROM ingredients WHERE name = 'Onions'), 500),
+  ((SELECT id FROM users WHERE email = 'lina@example.com'), (SELECT id FROM ingredients WHERE name = 'Garlic'), 100);
 
 INSERT INTO activity_log (actor_id, action, details, created_at) VALUES
   ((SELECT id FROM users WHERE email = 'owner@alsalam.jo'), 'store.registered', 'Al-Salam Market (Irbid) registered and is waiting for approval', NOW() - INTERVAL '2 days'),

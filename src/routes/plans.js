@@ -4,7 +4,7 @@ import { query } from '../db.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { prefsSchema } from './preferences.js';
-import { createPlan, getPlan, getSwapOptions, swapMeal, regeneratePlan, compareStores, movePlan } from '../services/planService.js';
+import { createPlan, getPlan, getSwapOptions, swapMeal, regeneratePlan, compareStores, movePlan, takeKitchenFood } from '../services/planService.js';
 import { streamPlanPdf } from '../services/pdf.js';
 import { notFound } from '../utils/httpError.js';
 
@@ -18,6 +18,7 @@ const createSchema = prefsSchema.extend({
   supermarketId: z.coerce.number().int().positive({ message: 'Choose a supermarket' }),
   name: z.string().trim().min(2).max(100).optional(),
   allowOverBudget: z.boolean().default(false),
+  useKitchen: z.boolean().default(false),
   savePreferences: z.boolean().default(true),
   seed: z.number().int().optional(),
 });
@@ -88,6 +89,10 @@ router.delete('/:id', validate({ params: idParams }), async (req, res) => {
 router.post('/:id/regenerate', validate({ params: idParams }), async (req, res) => {
   const plan = await regeneratePlan(req.user.id, req.params.id);
   res.status(201).json({ plan });
+});
+
+router.post('/:id/take-from-kitchen', validate({ params: idParams }), async (req, res) => {
+  res.json({ plan: await takeKitchenFood(req.user.id, req.params.id) });
 });
 
 router.get('/:id/compare', validate({ params: idParams }), async (req, res) => {

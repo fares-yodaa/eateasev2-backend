@@ -117,6 +117,49 @@ suite('EatEase API', () => {
     expect((await request(app).delete('/api/my-store/products/' + id).set(auth('store'))).status).toBe(204);
   });
 
+  it('manages the kitchen and rejects bad input', async () => {
+    const list = await request(app).get('/api/kitchen').set(auth('shopper'));
+    expect(list.status).toBe(200);
+    expect(list.body.items.map((i) => i.name)).toContain('Egyptian rice');
+    const { ingredientId } = list.body.items[0];
+    const changed = await request(app).put('/api/kitchen/' + ingredientId).set(auth('shopper')).send({ quantity: 750 });
+    expect(changed.body.items.find((i) => i.ingredientId === ingredientId).quantity).toBe(750);
+    expect((await request(app).put('/api/kitchen/' + ingredientId).set(auth('shopper')).send({ quantity: 0 })).status).toBe(400);
+    expect((await request(app).put('/api/kitchen/999999').set(auth('shopper')).send({ quantity: 5 })).status).toBe(404);
+    expect((await request(app).get('/api/kitchen').set(auth('store'))).status).toBe(403);
+    expect((await request(app).delete('/api/kitchen/' + ingredientId).set(auth('shopper'))).status).toBe(204);
+    expect((await request(app).delete('/api/kitchen/' + ingredientId).set(auth('shopper'))).status).toBe(404);
+  });
+
+  it('plans with the kitchen, then takes the used food out exactly once', async () => {
+    await pool.query('DELETE FROM kitchen_items');
+    const { ingredients } = (await request(app).get('/api/ingredients').set(auth('shopper'))).body;
+    for (const i of ingredients) await request(app).put('/api/kitchen/' + i.id).set(auth('shopper')).send({ quantity: 300 });
+    const body = { supermarketId: 1, budget: 60, periodDays: 3, mealsPerDay: 2, householdSize: 4, diet: 'none', leftovers: false, savePreferences: false, useKitchen: true, seed: 8 };
+    const { plan } = (await request(app).post('/api/plans').set(auth('shopper')).send(body)).body;
+    expect(plan.kitchen.used.length).toBeGreaterThan(0);
+    expect(plan.kitchen.saves).toBeGreaterThan(0);
+    const url = '/api/plans/' + plan.id;
+    const pdf = await request(app).get(url + '/pdf').set(auth('shopper'));
+    expect(pdf.status).toBe(200);
+
+    const clicks = await Promise.all([1, 2].map(() => request(app).post(url + '/take-from-kitchen').set(auth('shopper'))));
+    expect(clicks.map((r) => r.status).sort()).toEqual([200, 409]);
+    const left = new Map((await request(app).get('/api/kitchen').set(auth('shopper'))).body.items.map((i) => [i.ingredientId, i.quantity]));
+    for (const u of plan.kitchen.used) expect(left.get(u.ingredientId) ?? 0).toBeCloseTo(300 - u.quantity);
+
+    // the food is gone, so the plan can no longer change
+    expect((await request(app).put(url + '/supermarket').set(auth('shopper')).send({ supermarketId: 2 })).status).toBe(409);
+    expect((await request(app).get(url + '/meals/' + plan.meals[0].id + '/alternatives').set(auth('shopper'))).status).toBe(409);
+  });
+
+  it('leaves the kitchen alone when a plan does not use it', async () => {
+    const body = { supermarketId: 1, budget: 60, periodDays: 2, mealsPerDay: 1, householdSize: 4, diet: 'none', leftovers: false, savePreferences: false, seed: 8 };
+    const { plan } = (await request(app).post('/api/plans').set(auth('shopper')).send(body)).body;
+    expect(plan.kitchen).toEqual({ used: [], saves: 0, takenAt: null });
+    expect((await request(app).post('/api/plans/' + plan.id + '/take-from-kitchen').set(auth('shopper'))).status).toBe(400);
+  });
+
   it('compares supermarkets with the same meals and moves the plan to another store', async () => {
     const body = { supermarketId: 1, budget: 60, periodDays: 3, mealsPerDay: 2, householdSize: 4, diet: 'none', leftovers: true, savePreferences: false, seed: 11 };
     const { plan } = (await request(app).post('/api/plans').set(auth('shopper')).send(body)).body;

@@ -9,6 +9,7 @@
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
     "db:init": "node scripts/db-init.js",
+    "db:migrate": "node scripts/db-migrate.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:build": "node scripts/build-schema.js",
