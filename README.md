@@ -73,6 +73,7 @@ Tables: `users`, `supermarkets`, `ingredients`, `products`, `recipes`, `recipe_i
   - **smart substitution** when over budget: cheaper equivalent ingredients first (e.g. basmati → Egyptian rice), then cheaper meal swaps
   - 422 `BUDGET_TOO_LOW` with the minimum workable budget when nothing fits (asking again with that amount works), 422 `NOT_ENOUGH_STOCK` when the store cannot supply the plan
 - **Meal swap** with cheapest alternatives and the new plan total for each; a saved plan keeps the packs it already planned if they sell out later
+- **Compare supermarkets**: the same meals priced at every active store, cheapest first, and a one-step move to another store
 - **Plan history** with filters, archive / restore, rename, regenerate, delete
 - Shopping list check-off, **PDF download**
 - Saved (favourite) recipes, recipe detail priced at a supermarket
@@ -106,6 +107,8 @@ Base URL: `/api`. Send `Authorization: Bearer <token>` for protected routes.
 | POST | /plans/:id/regenerate | New plan with the same settings → 201 |
 | GET | /plans/:id/meals/:mealId/alternatives | Swap options with new totals |
 | PUT | /plans/:id/meals/:mealId | Swap meal `{ recipeId }`, list and total recalculated |
+| GET | /plans/:id/compare | The same meals priced at every active supermarket, cheapest first |
+| PUT | /plans/:id/supermarket | Move the plan to another store `{ supermarketId }` → 422 if it cannot supply the meals |
 | PATCH | /plans/:id/items/:itemId | Check / uncheck list item |
 | GET | /plans/:id/pdf | Shopping list PDF |
 | GET / POST / DELETE | /favorites[/:recipeId] | Saved recipes |

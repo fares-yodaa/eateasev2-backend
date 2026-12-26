@@ -117,6 +117,43 @@ suite('EatEase API', () => {
     expect((await request(app).delete('/api/my-store/products/' + id).set(auth('store'))).status).toBe(204);
   });
 
+  it('compares supermarkets with the same meals and moves the plan to another store', async () => {
+    const body = { supermarketId: 1, budget: 60, periodDays: 3, mealsPerDay: 2, householdSize: 4, diet: 'none', leftovers: true, savePreferences: false, seed: 11 };
+    const { plan } = (await request(app).post('/api/plans').set(auth('shopper')).send(body)).body;
+    const url = '/api/plans/' + plan.id;
+    const res = await request(app).get(url + '/compare').set(auth('shopper'));
+    expect(res.status).toBe(200);
+    const { options, currentTotal } = res.body;
+    expect(currentTotal).toBeCloseTo(plan.total);
+    expect(options.find((o) => o.isCurrent)).toMatchObject({ supermarketId: 1, savesVsCurrent: 0 });
+    expect(options.some((o) => o.name === 'Al-Salam Market')).toBe(false); // still waiting for approval
+    const totals = options.filter((o) => o.available).map((o) => o.total);
+    expect(totals).toEqual([...totals].sort((a, b) => a - b));
+
+    const other = options.find((o) => o.available && !o.isCurrent);
+    const moved = await request(app).put(url + '/supermarket').set(auth('shopper')).send({ supermarketId: other.supermarketId });
+    expect(moved.status).toBe(200);
+    expect(moved.body.plan.supermarket.id).toBe(other.supermarketId);
+    expect(moved.body.plan.total).toBeCloseTo(other.total);
+    expect(moved.body.plan.meals.map((m) => m.recipeId)).toEqual(plan.meals.map((m) => m.recipeId));
+    expect((await request(app).put(url + '/supermarket').set(auth('shopper')).send({ supermarketId: other.supermarketId })).status).toBe(400);
+    expect((await request(app).get('/api/plans/999999/compare').set(auth('shopper'))).status).toBe(404);
+  });
+
+  it('says why a supermarket cannot supply a plan and refuses to move it there', async () => {
+    const body = { supermarketId: 1, budget: 60, periodDays: 2, mealsPerDay: 1, householdSize: 4, diet: 'none', leftovers: false, savePreferences: false, seed: 5 };
+    const { plan } = (await request(app).post('/api/plans').set(auth('shopper')).send(body)).body;
+    await pool.query('UPDATE products SET stock = 0 WHERE supermarket_id = 2');
+    const { options } = (await request(app).get('/api/plans/' + plan.id + '/compare').set(auth('shopper'))).body;
+    const empty = options.at(-1);
+    expect(empty).toMatchObject({ supermarketId: 2, available: false, total: null });
+    expect(empty.reason).toBeTruthy();
+    const moved = await request(app).put('/api/plans/' + plan.id + '/supermarket').set(auth('shopper')).send({ supermarketId: 2 });
+    expect(moved.status).toBe(422);
+    expect((await request(app).get('/api/plans/' + plan.id).set(auth('shopper'))).body.plan.supermarket.id).toBe(1);
+    await pool.query('UPDATE products SET stock = 50 WHERE supermarket_id = 2');
+  });
+
   it('still offers swaps after a product sells out or a recipe is unpublished, and explains a suspended store', async () => {
     const stores = await request(app).get('/api/supermarkets');
     const store = stores.body.supermarkets.find((s) => s.name === 'Carrefour');

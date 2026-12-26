@@ -139,6 +139,60 @@ async function planContext(userId, planId) {
   return { plan, cat, meals, subsMap: rows[0].substitutions || [] };
 }
 
+// ---------- compare supermarkets ----------
+// Prices the plan's meals with one store's products. Returns { result } or { reason } when the store cannot supply them.
+async function priceAtStore(storeId, plan, meals, subsMap) {
+  const cat = await loadCatalogue(storeId, plan.id);
+  try {
+    return { result: recalculate({ meals, ...cat, prefs: plan.preferences, householdSize: plan.householdSize, subsMap }) };
+  } catch (err) {
+    if (err instanceof PlanError) return { reason: err.message };
+    throw err;
+  }
+}
+
+async function planMeals(userId, planId) {
+  const plan = await getPlan(userId, planId);
+  const { rows } = await query('SELECT substitutions FROM meal_plans WHERE id = $1', [planId]);
+  const meals = plan.meals.map((m) => ({ day: m.day, slot: m.slot, recipeId: m.recipeId, servings: m.servings, isLeftover: m.isLeftover }));
+  return { plan, meals, subsMap: rows[0].substitutions || [] };
+}
+
+// The same meals priced today at every active supermarket, cheapest first; stores that cannot supply them come last.
+export async function compareStores(userId, planId) {
+  const { plan, meals, subsMap } = await planMeals(userId, planId);
+  const { rows: stores } = await query("SELECT id, name, branch, city FROM supermarkets WHERE status = 'active' ORDER BY name");
+  const priced = [];
+  for (const store of stores) {
+    const { result, reason } = await priceAtStore(store.id, plan, meals, subsMap);
+    priced.push({ supermarketId: store.id, name: store.name, branch: store.branch, city: store.city, isCurrent: store.id === plan.supermarket.id, available: !!result, total: result?.total ?? null, reason: reason ?? null });
+  }
+  // when today's stock cannot price the plan at its own store, fall back to what was saved
+  const currentTotal = priced.find((s) => s.isCurrent && s.available)?.total ?? plan.total;
+  const options = priced.map((s) => ({ ...s, withinBudget: s.available && s.total <= plan.budget, savesVsCurrent: s.available ? Math.round((currentTotal - s.total) * 1000) / 1000 : null }));
+  options.sort((a, b) => b.available - a.available || a.total - b.total);
+  return { currentTotal, savedTotal: plan.total, budget: plan.budget, options };
+}
+
+// Keeps the meals and moves the plan to another supermarket: new products, prices and total.
+export async function movePlan(userId, planId, supermarketId) {
+  const store = await activeStore(supermarketId);
+  const { plan, meals, subsMap } = await planMeals(userId, planId);
+  if (plan.supermarket.id === store.id) throw new PlanError('INVALID_INPUT', 'This plan already uses ' + store.name);
+  const { result, reason } = await priceAtStore(store.id, plan, meals, subsMap);
+  if (!result) throw new PlanError('UNAVAILABLE', store.name + ' cannot supply this plan. ' + reason);
+  await transaction(async (client) => {
+    // the savings listed on the plan were worked out with the old store's prices, so they no longer apply
+    await client.query(
+      "UPDATE meal_plans SET supermarket_id = $1, total_cost = $2, substitutions = $3, preferences = preferences || '{\"substitutionsApplied\": []}'::jsonb, updated_at = NOW() WHERE id = $4",
+      [store.id, result.total, JSON.stringify(result.subsMap), planId]
+    );
+    await saveMealsAndItems(client, planId, result.meals, result.shoppingList);
+    await logActivity(userId, 'plan.moved', 'Moved "' + plan.name + '" to ' + store.name + ' (JD ' + result.total.toFixed(2) + ')', client);
+  });
+  return getPlan(userId, planId);
+}
+
 // ---------- swap ----------
 export async function getSwapOptions(userId, planId, mealId) {
   const { plan, cat, meals, subsMap } = await planContext(userId, planId);
